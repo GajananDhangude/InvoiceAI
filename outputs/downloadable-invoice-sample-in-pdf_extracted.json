@@ -1,0 +1,46 @@
+{
+  "invoice_number": "042022",
+  "invoice_date": "2022-04-30",
+  "due_date": "2022-05-14",
+  "vendor": {
+    "name": "ELLINGTON WOOD DECOR",
+    "address": "36 Terrick Rd, Ellington PE18 2NT, United Kingdom",
+    "email": "email@yourbusinessname.co.uk",
+    "phone": null,
+    "gstin": null
+  },
+  "customer": {
+    "name": "Your client",
+    "address": "11 Beech Dr, Ellington, NE61 5EU, United Kingdom",
+    "email": null,
+    "gstin": null
+  },
+  "line_items": [
+    {
+      "description": "Sample service (Sample wood decoration service)",
+      "quantity": 1,
+      "unit_price": 400.0,
+      "tax_rate": null,
+      "total": 400.0
+    },
+    {
+      "description": "Sample service 1 (Sample wood decoration service 1)",
+      "quantity": 1,
+      "unit_price": 200.0,
+      "tax_rate": null,
+      "total": 200.0
+    }
+  ],
+  "subtotal": 600.0,
+  "tax_amount": null,
+  "total_amount": 600.0,
+  "currency": "GBP",
+  "payment_terms": null,
+  "po_number": null,
+  "gstin": null,
+  "bank_details": {
+    "bank_name": null,
+    "account_number": null,
+    "ifsc": null
+  }
+}
