@@ -1,7 +1,7 @@
 {
   "invoice_number": "PO/25-26/87643",
   "invoice_date": "2026-01-19",
-  "due_date": null,
+  "due_date": "2026-01-24",
   "vendor": {
     "name": "SHEJAL ENTERPRISES",
     "address": "Twelve Floor, SR No 56, Flat No A-1201, Mantra Essence, Undri, Jagdamba Bhavan, Pune, Pune, Maharashtra 411060",
@@ -11,42 +11,46 @@
   },
   "customer": {
     "name": "SCOOTSY LOGISTICS PRIVATE LIMITED",
-    "address": "5th Floor, 1, Divyashree Towers, Bannerghatta Main Road, Gurappana Palya, BTM Layout 1st Stage, Bengaluru (Bangalore), Urban, Karnataka, 560029",
+    "address": "Block No 96, Moje Vasna, Chancharwadi, Vasna mandir, Taluka Sanand,, Changodar, Ahmedabad, Gujarat, 382213",
     "email": null,
     "gstin": "24AAVCS1691R1ZB"
   },
   "line_items": [
     {
       "description": "Rack Dismantling_SCM",
-      "quantity": 550.0,
-      "unit_price": 165.0,
+      "quantity": 550,
+      "unit_price": 165,
       "tax_rate": null,
-      "total": 90750.0
+      "total": 90750
     },
     {
       "description": "Warehouse - Loading and Unloading Charges_SCM",
-      "quantity": 10.0,
-      "unit_price": 6000.0,
+      "quantity": 10,
+      "unit_price": 6000,
       "tax_rate": null,
-      "total": 60000.0
+      "total": 60000
     },
     {
       "description": "Transport Charges_SCM",
-      "quantity": 10.0,
-      "unit_price": 12000.0,
+      "quantity": 10,
+      "unit_price": 12000,
       "tax_rate": null,
-      "total": 120000.0
+      "total": 120000
     },
     {
       "description": "Asset Items Dismantle_SCM",
-      "quantity": 1.0,
-      "unit_price": 15000.0,
+      "quantity": 1,
+      "unit_price": 15000,
       "tax_rate": null,
-      "total": 15000.0
+      "total": 15000
     }
   ],
-  "subtotal": 285750.0,
-  "tax_amount": 0.0,
-  "total_amount": 285750.0,
-  "currency": "INR"
+  "subtotal": 285750,
+  "tax_amount": 0,
+  "total_amount": 285750,
+  "currency": "INR",
+  "payment_terms": "Net 5",
+  "po_number": "PO/25-26/87643",
+  "gstin": "24AAVCS1691R1ZB",
+  "bank_details": null
 }
