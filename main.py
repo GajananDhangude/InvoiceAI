@@ -1,8 +1,10 @@
 import os
 import json
-import re
+import time
 from pathlib import Path
+from typing import List, Optional
 
+from pydantic import BaseModel
 from google import genai
 from google.genai import types
 from fastapi import FastAPI, File, UploadFile, Form, HTTPException
@@ -23,94 +25,69 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 
 UPLOAD_DIR = Path("uploads")
 UPLOAD_DIR.mkdir(exist_ok=True)
-
 OUTPUT_DIR = Path("outputs")
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 SUPPORTED_TYPES = {
-    "application/pdf",
-    "image/jpeg",
-    "image/jpg",
-    "image/png",
-    "image/tiff",
-    "image/webp",
+    "application/pdf", "image/jpeg", "image/jpg", 
+    "image/png", "image/tiff", "image/webp",
 }
 
-FIELD_SCHEMA = """
-{
-  "invoice_number": "string or null",
-  "invoice_date": "YYYY-MM-DD or null",
-  "due_date": "YYYY-MM-DD or null",
-  "vendor": {
-    "name": "string",
-    "address": "string",
-    "email": "string or null",
-    "phone": "string or null",
-    "gstin": "string or null"
-  },
-  "customer": {
-    "name": "string",
-    "address": "string",
-    "email": "string or null",
-    "gstin": "string or null"
-  },
-  "line_items": [
-    {
-      "description": "string",
-      "quantity": "number",
-      "unit_price": "number",
-      "tax_rate": "number",
-      "total": "number"
-    }
-  ],
-  "subtotal": "number or null",
-  "tax_amount": "number or null",
-  "total_amount": "number or null",
-  "currency": "string (e.g. INR, USD)",
-  "payment_terms": "string or null",
-  "po_number": "string or null",
-  "gstin": "string or null",
-  "bank_details": {
-    "bank_name": "string or null",
-    "account_number": "string or null",
-    "ifsc": "string or null"
-  }
-}
-"""
+# --- SCHEMA DEFINITION ---
+class Vendor(BaseModel):
+    name: Optional[str] = None
+    address: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    gstin: Optional[str] = None
+
+class Customer(BaseModel):
+    name: Optional[str] = None
+    address: Optional[str] = None
+    email: Optional[str] = None
+    gstin: Optional[str] = None
+
+class LineItem(BaseModel):
+    description: Optional[str] = None
+    quantity: Optional[float] = None
+    unit_price: Optional[float] = None
+    tax_rate: Optional[float] = None
+    total: Optional[float] = None
+
+class BankDetails(BaseModel):
+    bank_name: Optional[str] = None
+    account_number: Optional[str] = None
+    ifsc: Optional[str] = None
+
+class InvoiceSchema(BaseModel):
+    invoice_number: Optional[str] = None
+    invoice_date: Optional[str] = None
+    due_date: Optional[str] = None
+    vendor: Optional[Vendor] = None
+    customer: Optional[Customer] = None
+    line_items: Optional[List[LineItem]] = None
+    subtotal: Optional[float] = None
+    tax_amount: Optional[float] = None
+    total_amount: Optional[float] = None
+    currency: Optional[str] = None
+    payment_terms: Optional[str] = None
+    po_number: Optional[str] = None
+    gstin: Optional[str] = None
+    bank_details: Optional[BankDetails] = None
+
 
 EXTRACT_PROMPT = """You are an expert OCR and invoice reader.
-Read this invoice carefully and extract ALL visible text and data.
-List everything you can see: dates, amounts, names, addresses, line items, tax details, bank info.
-Be thorough and detailed. Do not skip any numbers or fields."""
-
-STRUCTURE_PROMPT_TEMPLATE = """Here is raw extracted text from an invoice:
-
-{raw_text}
-
-Convert this into a clean JSON object with ONLY these fields: {fields}.
-
-Rules:
-- Return ONLY valid JSON, no markdown, no explanation, no backticks
-- Use null for missing fields
-- Dates must be in YYYY-MM-DD format
-- Numbers must be numeric (not strings)
-- Only include the requested fields in output
-
-JSON schema:
-{schema}
-
-Return ONLY the JSON object."""
-
-
-def build_gemini_client(api_key: str):
-    return genai.Client(api_key=api_key)
+Analyze this invoice and extract the data directly into the requested schema.
+CRITICAL INSTRUCTIONS:
+1. Pay extremely close attention to the LINE ITEMS table. 
+2. Do NOT skip any rows. Extract every single line item visible.
+3. Ensure numbers are accurate and dates are YYYY-MM-DD."""
 
 
 @app.get("/", response_class=HTMLResponse)
 async def root():
     with open("static/index.html", "r") as f:
         return f.read()
-
 
 @app.post("/extract")
 async def extract_invoice(
@@ -119,76 +96,65 @@ async def extract_invoice(
     api_key: str = Form(...),
 ):
     content_type = file.content_type
-    if content_type == "image/jpg":
-        content_type = "image/jpeg"
+    if content_type == "image/jpg": content_type = "image/jpeg"
 
     if content_type not in SUPPORTED_TYPES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported file type: {content_type}. Use PDF or image.",
-        )
+        raise HTTPException(status_code=400, detail="Unsupported file type.")
 
     file_bytes = await file.read()
-
-    save_path = UPLOAD_DIR / file.filename
-    with open(save_path, "wb") as f:
-        f.write(file_bytes)
-
     selected_fields = json.loads(fields)
+    client = genai.Client(api_key=api_key)
     
-    client = build_gemini_client(api_key)
-    
-    # --- THIS IS THE CRITICAL FIX FOR MAIN.PY ---
-    model_name = "gemini-3-flash-preview"
-
     file_part = types.Part.from_bytes(data=file_bytes, mime_type=content_type)
-
-    stage1_response = client.models.generate_content(
-        model=model_name,
-        contents=[file_part, EXTRACT_PROMPT]
-    )
-    raw_text = stage1_response.text.strip()
-
-    structure_prompt = STRUCTURE_PROMPT_TEMPLATE.format(
-        raw_text=raw_text,
-        fields=", ".join(selected_fields),
-        schema=FIELD_SCHEMA,
-    )
     
-    stage2_response = client.models.generate_content(
-        model=model_name,
-        contents=structure_prompt
+    # Configure Structured Outputs
+    config = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        response_schema=InvoiceSchema,
+        temperature=0.1,
     )
-    
-    raw_json = stage2_response.text.strip()
-    clean_json = re.sub(r"```json|```", "", raw_json).strip()
+
+    def generate_with_retry(max_retries=4):
+        for attempt in range(max_retries):
+            try:
+                return client.models.generate_content(
+                    model="gemini-2.5-flash",
+                    contents=[file_part, EXTRACT_PROMPT],
+                    config=config
+                )
+            except Exception as e:
+                error_str = str(e)
+                if ("503" in error_str or "429" in error_str) and attempt < max_retries - 1:
+                    time.sleep(3 * (attempt + 1))
+                    continue
+                raise e
 
     try:
-        extracted = json.loads(clean_json)
-    except json.JSONDecodeError:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Gemini returned non-JSON response: {raw_json[:300]}",
-        )
+        response = generate_with_retry()
+        extracted_all = json.loads(response.text)
+        
+        # Filter the output down to only what the user selected in the UI
+        extracted = {k: v for k, v in extracted_all.items() if k in selected_fields}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
     stem = Path(file.filename).stem
     out_path = OUTPUT_DIR / f"{stem}_extracted.json"
     with open(out_path, "w") as f:
         json.dump(extracted, f, indent=2)
 
-    tokens_stage1 = stage1_response.usage_metadata.total_token_count if stage1_response.usage_metadata else 0
-    tokens_stage2 = stage2_response.usage_metadata.total_token_count if stage2_response.usage_metadata else 0
+    tokens_used = response.usage_metadata.total_token_count if response.usage_metadata else 0
 
     return JSONResponse(
         content={
             "success": True,
             "data": extracted,
-            "raw_extraction": raw_text,
+            "raw_extraction": "Replaced by Single-Stage Pipeline",
             "saved_to": str(out_path),
-            "tokens_used": tokens_stage1 + tokens_stage2,
+            "tokens_used": tokens_used,
         }
     )
-
 
 @app.get("/outputs")
 async def list_outputs():
@@ -196,10 +162,8 @@ async def list_outputs():
     results = []
     for f in sorted(files, key=lambda x: x.stat().st_mtime, reverse=True):
         with open(f) as fp:
-            data = json.load(fp)
-        results.append({"filename": f.name, "data": data})
+            results.append({"filename": f.name, "data": json.load(fp)})
     return results
-
 
 if __name__ == "__main__":
     import uvicorn

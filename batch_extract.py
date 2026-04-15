@@ -1,21 +1,15 @@
 """
-batch_extract.py — Run invoice extraction on a folder of files using Gemini.
-
-Usage:
-  python batch_extract.py --input ./invoices --output ./outputs --key AIza...
-
-Supports: PDF, JPG, JPEG, PNG, WEBP
-Two-stage pipeline:
-  Stage 1 — Gemini reads and extracts raw text from the invoice
-  Stage 2 — Gemini structures the raw text into clean JSON
+batch_extract.py — Single-Stage Native Structured Output Extraction
 """
 
 import argparse
 import json
-import re
 import sys
+import time
 from pathlib import Path
+from typing import List, Optional
 
+from pydantic import BaseModel
 from google import genai
 from google.genai import types
 
@@ -27,104 +21,111 @@ SUPPORTED_TYPES = {
     ".webp": "image/webp",
 }
 
-SCHEMA = """{
-  "invoice_number": "string or null",
-  "invoice_date": "YYYY-MM-DD or null",
-  "due_date": "YYYY-MM-DD or null",
-  "vendor": {"name": "", "address": "", "email": null, "phone": null, "gstin": null},
-  "customer": {"name": "", "address": "", "email": null, "gstin": null},
-  "line_items": [{"description": "", "quantity": 0, "unit_price": 0, "tax_rate": 0, "total": 0}],
-  "subtotal": 0,
-  "tax_amount": 0,
-  "total_amount": 0,
-  "currency": "INR",
-  "payment_terms": null,
-  "po_number": null,
-  "gstin": null,
-  "bank_details": {"bank_name": null, "account_number": null, "ifsc": null}
-}"""
+# --- 1. DEFINE THE STRICT SCHEMA USING PYDANTIC ---
+class Vendor(BaseModel):
+    name: Optional[str] = None
+    address: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    gstin: Optional[str] = None
+
+class Customer(BaseModel):
+    name: Optional[str] = None
+    address: Optional[str] = None
+    email: Optional[str] = None
+    gstin: Optional[str] = None
+
+class LineItem(BaseModel):
+    description: Optional[str] = None
+    quantity: Optional[float] = None
+    unit_price: Optional[float] = None
+    tax_rate: Optional[float] = None
+    total: Optional[float] = None
+
+class BankDetails(BaseModel):
+    bank_name: Optional[str] = None
+    account_number: Optional[str] = None
+    ifsc: Optional[str] = None
+
+class InvoiceSchema(BaseModel):
+    invoice_number: Optional[str] = None
+    invoice_date: Optional[str] = None
+    due_date: Optional[str] = None
+    vendor: Optional[Vendor] = None
+    customer: Optional[Customer] = None
+    line_items: Optional[List[LineItem]] = None
+    subtotal: Optional[float] = None
+    tax_amount: Optional[float] = None
+    total_amount: Optional[float] = None
+    currency: Optional[str] = None
+    payment_terms: Optional[str] = None
+    po_number: Optional[str] = None
+    gstin: Optional[str] = None
+    bank_details: Optional[BankDetails] = None
 
 EXTRACT_PROMPT = """You are an expert OCR and invoice reader.
-Read this invoice carefully and extract ALL visible text and data.
-List everything: dates, amounts, names, addresses, line items, tax details, bank info.
-Be thorough. Do not skip any numbers or fields."""
-
-STRUCTURE_PROMPT = """Here is raw extracted text from an invoice:
-
-{raw_text}
-
-Convert this into a clean JSON object following this schema:
-{schema}
-
-Rules:
-- Return ONLY valid JSON, no markdown, no backticks, no explanation
-- Use null for missing fields
-- Dates in YYYY-MM-DD format
-- Numbers must be numeric (not strings)
-
-Return ONLY the JSON object."""
+Analyze this invoice and extract the data directly into the requested schema.
+CRITICAL INSTRUCTIONS:
+1. Pay extremely close attention to the LINE ITEMS table. 
+2. Do NOT skip any rows. Extract every single line item visible.
+3. Ensure numbers are accurate and dates are YYYY-MM-DD."""
 
 
-def extract_invoice(client: genai.Client, file_path: Path) -> tuple[dict, str]:
+def extract_invoice(client: genai.Client, file_path: Path) -> dict:
     suffix = file_path.suffix.lower()
     if suffix not in SUPPORTED_TYPES:
         raise ValueError(f"Unsupported file type: {suffix}")
 
-    mime_type = SUPPORTED_TYPES[suffix]
-    
     file_bytes = file_path.read_bytes()
-    file_part = types.Part.from_bytes(data=file_bytes, mime_type=mime_type)
+    file_part = types.Part.from_bytes(data=file_bytes, mime_type=SUPPORTED_TYPES[suffix])
 
-    # --- THIS IS THE CRITICAL FIX FOR BATCH_EXTRACT.PY ---
-    model_name = "gemini-3-flash-preview"
+    model_name = "gemini-2.5-flash"
 
-    stage1 = client.models.generate_content(
-        model=model_name,
-        contents=[file_part, EXTRACT_PROMPT]
+    # --- 2. TELL GEMINI TO USE OUR SCHEMA DIRECTLY ---
+    config = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        response_schema=InvoiceSchema,
+        temperature=0.1, # Low temperature for factual extraction
     )
-    raw_text = stage1.text.strip()
 
-    stage2 = client.models.generate_content(
-        model=model_name,
-        contents=STRUCTURE_PROMPT.format(raw_text=raw_text, schema=SCHEMA)
-    )
+    def generate_with_retry(max_retries=4):
+        for attempt in range(max_retries):
+            try:
+                return client.models.generate_content(
+                    model=model_name,
+                    contents=[file_part, EXTRACT_PROMPT],
+                    config=config
+                )
+            except Exception as e:
+                error_str = str(e)
+                if ("503" in error_str or "429" in error_str) and attempt < max_retries - 1:
+                    wait_time = 3 * (attempt + 1)
+                    print(f" (Busy, waiting {wait_time}s...) ", end="", flush=True)
+                    time.sleep(wait_time)
+                    continue
+                raise e
+
+    response = generate_with_retry()
     
-    raw_json = stage2.text.strip()
-    clean_json = re.sub(r"```json|```", "", raw_json).strip()
-    extracted = json.loads(clean_json)
-
-    return extracted, raw_text
+    # Because of response_mime_type="application/json", we don't need regex anymore!
+    return json.loads(response.text)
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Batch invoice extractor — two-stage Gemini pipeline"
-    )
-    parser.add_argument("--input", "-i", required=True, help="Input folder with invoice files")
-    parser.add_argument("--output", "-o", default="./outputs", help="Output folder for JSON files")
-    parser.add_argument("--key", "-k", required=True, help="Google Gemini API key (AIza...)")
-    parser.add_argument("--save-raw", action="store_true", help="Also save Stage 1 raw extraction as .txt")
+    parser = argparse.ArgumentParser(description="Batch invoice extractor")
+    parser.add_argument("--input", "-i", required=True, help="Input folder")
+    parser.add_argument("--output", "-o", default="./outputs", help="Output folder")
+    parser.add_argument("--key", "-k", required=True, help="Google API key")
     args = parser.parse_args()
 
     input_dir = Path(args.input)
     output_dir = Path(args.output)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    if not input_dir.exists():
-        print(f"[ERROR] Input folder not found: {input_dir}")
-        sys.exit(1)
-
     files = [f for f in input_dir.iterdir() if f.suffix.lower() in SUPPORTED_TYPES]
-    if not files:
-        print(f"[ERROR] No supported files found in {input_dir}")
-        print(f"        Supported: {', '.join(SUPPORTED_TYPES.keys())}")
-        sys.exit(1)
-
     client = genai.Client(api_key=args.key)
 
-    print(f"\n  Model   : gemini-2.5-flash (2-stage pipeline)")
-    print(f"  Input   : {input_dir.resolve()}")
-    print(f"  Output  : {output_dir.resolve()}")
+    print(f"\n  Model   : gemini-2.5-flash (Single-Stage Structured Output)")
     print(f"  Files   : {len(files)} invoice(s)\n")
 
     success, failed = 0, 0
@@ -132,32 +133,27 @@ def main():
     for i, f in enumerate(sorted(files), 1):
         print(f"[{i}/{len(files)}] {f.name} ... ", end="", flush=True)
         try:
-            result, raw_text = extract_invoice(client, f)
+            time.sleep(1.5)
+            result = extract_invoice(client, f)
 
             out_path = output_dir / f"{f.stem}_extracted.json"
             out_path.write_text(json.dumps(result, indent=2, ensure_ascii=False))
-
-            if args.save_raw:
-                raw_path = output_dir / f"{f.stem}_raw.txt"
-                raw_path.write_text(raw_text, encoding="utf-8")
 
             total = result.get("total_amount", "?")
             currency = result.get("currency", "")
             vendor = result.get("vendor", {})
             vendor_name = vendor.get("name", "") if isinstance(vendor, dict) else ""
-            print(f"✓  {currency} {total}  |  {vendor_name}  →  {out_path.name}")
+            
+            # Print how many line items were found!
+            items_count = len(result.get("line_items", []))
+            print(f"✓  {currency} {total}  |  {vendor_name} ({items_count} items) → {out_path.name}")
             success += 1
 
-        except json.JSONDecodeError as e:
-            print(f"✗  JSON parse error: {e}")
-            failed += 1
         except Exception as e:
-            print(f"✗  {e}")
+            print(f"✗  Failed: {e}")
             failed += 1
 
-    print(f"\n  Done : {success} succeeded, {failed} failed")
-    print(f"  Output saved to: {output_dir.resolve()}\n")
-
+    print(f"\n  Done : {success} succeeded, {failed} failed\n")
 
 if __name__ == "__main__":
     main()
